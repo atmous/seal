@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>seal — burn after reading</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#0b0e11;color:#cfd6dd;font:16px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;display:flex;justify-content:center;padding:8vh 16px}
+main{width:min(640px,100%)}
+h1{font-size:15px;letter-spacing:.35em;color:#8a94a0;font-weight:400;margin:0 0 4px}
+.sub{color:#5b6570;font-size:13px;margin-bottom:32px}
+textarea{width:100%;min-height:180px;background:#10151a;border:1px solid #1e262e;border-radius:8px;color:#e6edf3;padding:14px;font:inherit;resize:vertical}
+textarea:focus{outline:1px solid #2f6f4f}
+.row{display:flex;gap:12px;align-items:center;margin-top:14px;flex-wrap:wrap;font-size:13px;color:#8a94a0}
+select{background:#10151a;color:#cfd6dd;border:1px solid #1e262e;border-radius:6px;padding:6px 8px;font:inherit}
+button{background:#123324;color:#7ee2ae;border:1px solid #1f5138;border-radius:8px;padding:10px 22px;font:inherit;cursor:pointer}
+button:hover{background:#17402c}
+#out{margin-top:24px;display:none}
+#link{width:100%;background:#10151a;border:1px solid #1f5138;border-radius:8px;color:#7ee2ae;padding:12px;font:inherit;font-size:13px;word-break:break-all}
+.note{color:#5b6570;font-size:12px;margin-top:28px}
+#view{display:none;white-space:pre-wrap;background:#10151a;border:1px solid #1e262e;border-radius:8px;padding:18px;min-height:120px}
+.warn{color:#e2b07e;font-size:13px;margin-bottom:14px}
+</style></head><body><main>
+<h1>S E A L</h1>
+<div class="sub">encrypted in your browser. the key never leaves the link. burn after reading.</div>
+<div id="compose">
+<textarea id="text" placeholder="write something that should not exist for long..."></textarea>
+<div class="row">
+<label>expires <select id="ttl"><option value="3600">1 hour</option><option value="86400" selected>1 day</option><option value="604800">7 days</option></select></label>
+<label><input type="checkbox" id="burn" checked> burn after reading</label>
+<button id="go">seal it</button>
+</div>
+<div id="out"><input id="link" readonly><div class="row"><button id="copy">copy link</button><span id="hint"></span></div></div>
+</div>
+<div id="read" style="display:none">
+<div class="warn" id="warn"></div>
+<div id="view"></div>
+<div class="row"><button id="reveal">decrypt</button></div>
+</div>
+<div class="note">AES-256-GCM, key generated locally and carried in the URL fragment (#...), which is never sent to the server. The server stores ciphertext only. No accounts, no logs of content, nothing to leak.</div>
+<script>
+const $=id=>document.getElementById(id);
+const b64u=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const unb64u=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+async function seal(){
+  const text=$('text').value; if(!text) return;
+  const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},true,['encrypt','decrypt']);
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(text));
+  const payload=b64u(iv)+'.'+b64u(ct);
+  const r=await fetch('/api/note',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({data:payload,ttl:+$('ttl').value,burn:$('burn').checked})});
+  const {id}=await r.json();
+  const raw=await crypto.subtle.exportKey('raw',key);
+  $('link').value=location.origin+'/'+id+'#'+b64u(raw);
+  $('out').style.display='block';
+  $('hint').textContent=$('burn').checked?'whoever opens it first, reads it last.':'share it.';
+  $('text').value='';
+}
+$('go').onclick=seal;
+$('copy').onclick=()=>{navigator.clipboard.writeText($('link').value);$('copy').textContent='copied';};
+// read mode: /<id>#<key>
+const m=location.pathname.match(/^\/([a-z0-9]{10})$/);
+if(m&&location.hash.length>10){
+  $('compose').style.display='none';$('read').style.display='block';
+  $('warn').textContent='this note may burn after reading. decrypt when ready.';
+  $('reveal').onclick=async()=>{
+    const r=await fetch('/api/note/'+m[1]);
+    if(!r.ok){$('view').style.display='block';$('view').textContent='gone. already read, or expired.';$('reveal').remove();return;}
+    const {data,burn}=await r.json();
+    const [ivB,ctB]=data.split('.');
+    const key=await crypto.subtle.importKey('raw',unb64u(location.hash.slice(1)),{name:'AES-GCM'},false,['decrypt']);
+    try{
+      const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64u(ivB)},key,unb64u(ctB));
+      $('view').style.display='block';$('view').textContent=new TextDecoder().decode(pt);
+      $('warn').textContent=burn?'burned. this was the only copy.':'';
+    }catch(e){$('view').style.display='block';$('view').textContent='wrong key.';}
+    $('reveal').remove();
+  };
+}
+</script></main></body></html>
